@@ -5,6 +5,10 @@ import sys
 import logging
 import argparse
 import requests
+from bs4 import BeautifulSoup
+import subprocess
+import os
+from pathlib import Path
 
 StatusCode = NewType("StatusCode", int)
 exitcode_def: StatusCode = 0
@@ -55,20 +59,45 @@ class Spider:
                 self.logme("attribute error.", logging.ERROR)
             return None
     
+    def exportHTML(self, content: str ,filepath: str)->bool:
+        try:
+            with open(filepath, "w", encoding="utf-8") as handle:
+                if handle.writable() == True:
+                    handle.write(content)
+                if not handle.closed:
+                    handle.close()
+                return True
+        except:
+            self.logme("cannot export to html", logging.ERROR)
+            return False
+
+    def hostlocalHTML(self):
+        filepath = Path("output.html")
+        if filepath.is_file():
+            subprocess.run(["python3", "-m", "http.server", "6767"])
+            self.logme("peeker hosted at localhost:6767")
+        return
+    
     def run(self):
         target_extensions = [".jpg", ".jpeg", ".png", ".gif", ".bmp"]
-        output = self.ping_website()
-        if (output == None):
+        rawHTML= self.ping_website()
+        if (rawHTML == None):
             self.logme("the requested url returned nothing")
             return
-        print(output)
-         
+        soup = BeautifulSoup(rawHTML, 'html.parser')
+        prettyHtml = soup.prettify()
+        if self.exportHTML(prettyHtml, "output.html"):
+            self.hostlocalHTML()
+        
+
 def main()->StatusCode:
     ctx = Spider()
     try:
         ctx.parse_arguments()
         ctx.run()
         return exitcode_def
+    except:
+        ctx.logme("something went wrong", logging.ERROR)
     finally:
         print("bye bye :v")
 
