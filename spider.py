@@ -124,11 +124,26 @@ class Spider:
             return None
         soup = BeautifulSoup(rawHTML, "html.parser")
         return soup.prettify()
+    
+    def dumpdata(self, url: str):
+        if not self.args.path:
+            return
+        os.makedirs(self.args.path, exist_ok=True)
+        parsed_url = urlparse(url)
+        filename = os.path.basename(parsed_url.path)
+        if not filename:
+            filename = "downloaded_image.png"
+        filepath = os.path.join(self.args.path, filename)
+        with requests.get(url, stream=True) as stream:
+            stream.raise_for_status()
+            with open(filepath, "wb") as f:
+                for chunk in stream.iter_content(chunk_size=8192):
+                    f.write(chunk)
 
     def crawl(self, urls: list[str], extensions: list[str], iterations: int)->None:
         if not urls:
             return
-        if iterations <= 0:
+        if not iterations:
             return
 
         next_links: list[str] = []
@@ -147,6 +162,7 @@ class Spider:
 
             print("direct images:")
             for imageurl in htmlparser.images:
+                self.dumpdata(imageurl)
                 print(imageurl)
 
             print("direct urls:")
@@ -158,8 +174,11 @@ class Spider:
             
     def run(self):
         target_extensions = [".jpg", ".jpeg", ".png", ".gif", ".bmp"]
-
-        self.crawl([self.args.url], target_extensions, 10)
+        if (self.args.recursive):
+            if (self.args.recursive < 0):
+                self.crawl([self.args.url], target_extensions, 0)
+                return
+            self.crawl([self.args.url], target_extensions, self.args.depth)
         return 
 
 def main()->StatusCode:
