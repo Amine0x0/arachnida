@@ -4,6 +4,46 @@ import argparse
 import sys
 from pathlib import Path
 import os
+import struct
+
+MAGIC_HEADERS: dict[str, tuple[bytes, ...]] = {
+    "jpeg": (
+        bytes.fromhex("ff d8 ff"),
+    ),
+    "png": (
+        bytes.fromhex("89 50 4e 47 0d 0a 1a 0a"),
+    ),
+    "gif": (
+        bytes.fromhex("47 49 46 38 37 61"),
+        bytes.fromhex("47 49 46 38 39 61"),
+    ),
+    "bmp": (
+        bytes.fromhex("42 4d"),
+    ),
+    "tiff": (
+        bytes.fromhex("49 49 2a 00"),
+        bytes.fromhex("4d 4d 00 2a"),
+    ),
+    "pdf": (
+        bytes.fromhex("25 50 44 46 2d"),
+    ),
+    "zip": (
+        bytes.fromhex("50 4b 03 04"),
+        bytes.fromhex("50 4b 05 06"),
+    ),
+    "gzip": (
+        bytes.fromhex("1f 8b"),
+    ),
+    "7z": (
+        bytes.fromhex("37 7a bc af 27 1c"),
+    ),
+    "elf": (
+        bytes.fromhex("7f 45 4c 46"),
+    ),
+    "pe": (
+        bytes.fromhex("4d 5a"),
+    ),
+}
 
 TIFF_HEADERS = (bytes.fromhex("49 49 2a 00"), bytes.fromhex("4d 4d 00 2a"))
 exifheader = bytes.fromhex("45 78 69 66 00 00")
@@ -12,9 +52,29 @@ class Scorpion:
     def __init__(self):
         self.args = None
 
-    def extract_magic(self, content: bytes, offset: int)->bytes:
-        print(content[0:offset].hex())
-        return content
+    def detect_magic(self, content: bytes) -> str | None:
+            for filetype, signatures in MAGIC_HEADERS.items():
+                if content.startswith(signatures):
+                    return filetype
+            return None
+
+    def extract_magic(self, content: bytes, offset: int) -> int:
+            print(content[0:offset].hex())
+
+            file_type = self.detect_magic(content)
+            print(f"Detected magic type: {file_type or 'unknown'}")
+
+            exif_pos = content.find(exifheader)
+            if exif_pos >= 2:
+                raw_len = struct.unpack(">H", content[exif_pos - 2 : exif_pos])[0]
+                exif_payload_len = raw_len - 2
+                print(f"APP1 length field: {raw_len} | EXIF segment payload length: {exif_payload_len} bytes")
+            elif offset == 0:
+                print("Raw TIFF header (no JPEG APP1 length field)")
+            else:
+                print("EXIF length field not found in provided slice")
+
+            return exif_payload_len
 
     def parse(self)->bool:
         parser = argparse.ArgumentParser(
@@ -35,6 +95,10 @@ class Scorpion:
             if content[tiff_offset : tiff_offset + 4] in (TIFF_HEADERS):
                 return tiff_offset
         return -1
+    def showdata(self, content: bytes, offset: int, exifpayloadlen: int):
+        print("\n\n#### EXIF BLOCK ####\n\n")
+        exifcontent:bytes = content[offset:offset + exifpayloadlen]
+        print(exifcontent.hex())
 
     def loadimage(self, path: str)->bytes | None:
         if (os.access(path, os.R_OK)):
@@ -47,7 +111,8 @@ class Scorpion:
                         print("EXIF block not found")
                         return None
                     print(f"exif found at offset [{offset}]")
-                    magic = self.extract_magic(content[0:offset], offset)
+                    exifpayloadlen = self.extract_magic(content[0:offset], offset)
+                    self.showdata(content, offset, exifpayloadlen)
                     if offset == -1:
                         return None
 
@@ -72,7 +137,6 @@ def main()->int:
     s.parse()
     s.run()
     return success_exit    
-
 
 if __name__ == "__main__":
     c = main()
