@@ -1,3 +1,5 @@
+code might look ugly, this is my first interaction with python scripting
+
 spider crawls a url , parses its html tags and extract both links and images, for each link, it recursively extracts more data from the webpage. the content is extracted to a dump folder based on the path you specify.
 
 
