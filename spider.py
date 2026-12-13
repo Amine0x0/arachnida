@@ -75,7 +75,7 @@ class Spider:
         )
         if (len(sys.argv) == 1):
             parser.print_help(sys.stderr)
-            return
+            sys.exit(1)
         
         parser.add_argument("-u", "--url", required=True)
         parser.add_argument("-r", "--recursive", action='store_true', help='recursive download')
@@ -83,6 +83,7 @@ class Spider:
         parser.add_argument("-p", "--path", default="./data/", help="Save Directory")
 
         self.args = parser.parse_args()
+        return True
 
     def ping_website(self, url: str)-> str | None:
             localargs = self.args
@@ -173,12 +174,15 @@ class Spider:
         return self.crawl(next_links, extensions, iterations - 1)
             
     def run(self):
+        if self.args is None:
+            return
         target_extensions = [".jpg", ".jpeg", ".png", ".gif", ".bmp"]
         if (self.args.recursive):
-            if (self.args.recursive < 0):
+            depth = 5 if self.args.depth is None else self.args.depth
+            if (depth < 0):
                 self.crawl([self.args.url], target_extensions, 0)
                 return
-            self.crawl([self.args.url], target_extensions, self.args.depth)
+            self.crawl([self.args.url], target_extensions, depth)
         return 
 
 def main()->StatusCode:
