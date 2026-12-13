@@ -1,110 +1,409 @@
 #!/usr/bin/env python3
 
 import argparse
-import sys
-from pathlib import Path
 import os
 import struct
+import sys
+from typing import Any
 
 MAGIC_HEADERS: dict[str, tuple[bytes, ...]] = {
-    "jpeg": (
-        bytes.fromhex("ff d8 ff"),
-    ),
-    "png": (
-        bytes.fromhex("89 50 4e 47 0d 0a 1a 0a"),
-    ),
+    "jpeg": (bytes.fromhex("ff d8 ff"),),
+    "png": (bytes.fromhex("89 50 4e 47 0d 0a 1a 0a"),),
     "gif": (
         bytes.fromhex("47 49 46 38 37 61"),
         bytes.fromhex("47 49 46 38 39 61"),
     ),
-    "bmp": (
-        bytes.fromhex("42 4d"),
-    ),
+    "bmp": (bytes.fromhex("42 4d"),),
     "tiff": (
         bytes.fromhex("49 49 2a 00"),
         bytes.fromhex("4d 4d 00 2a"),
     ),
-    "pdf": (
-        bytes.fromhex("25 50 44 46 2d"),
-    ),
+    "pdf": (bytes.fromhex("25 50 44 46 2d"),),
     "zip": (
         bytes.fromhex("50 4b 03 04"),
         bytes.fromhex("50 4b 05 06"),
     ),
-    "gzip": (
-        bytes.fromhex("1f 8b"),
-    ),
-    "7z": (
-        bytes.fromhex("37 7a bc af 27 1c"),
-    ),
-    "elf": (
-        bytes.fromhex("7f 45 4c 46"),
-    ),
-    "pe": (
-        bytes.fromhex("4d 5a"),
-    ),
+    "gzip": (bytes.fromhex("1f 8b"),),
+    "7z": (bytes.fromhex("37 7a bc af 27 1c"),),
+    "elf": (bytes.fromhex("7f 45 4c 46"),),
+    "pe": (bytes.fromhex("4d 5a"),),
 }
 
 TIFF_HEADERS = (bytes.fromhex("49 49 2a 00"), bytes.fromhex("4d 4d 00 2a"))
 exifheader = bytes.fromhex("45 78 69 66 00 00")
+
+TIFF_TYPES: dict[int, tuple[str, int, str | None]] = {
+    1: ("BYTE", 1, "B"),
+    2: ("ASCII", 1, "c"),
+    3: ("SHORT", 2, "H"),
+    4: ("LONG", 4, "I"),
+    5: ("RATIONAL", 8, "I"),
+    7: ("UNDEFINED", 1, "B"),
+    9: ("SLONG", 4, "i"),
+    10: ("SRATIONAL", 8, "i"),
+}
+
+TAG_TABLE: dict[tuple[str, int], tuple[str, str, str]] = {
+    ("0th", 0x0100): ("ImageWidth", "SHORT/LONG", "Integer"),
+    ("0th", 0x0101): ("ImageLength", "SHORT/LONG", "Integer"),
+    ("0th", 0x0102): ("BitsPerSample", "SHORT", "Typically 8,8,8"),
+    ("0th", 0x0103): ("Compression", "SHORT", "1=Uncompressed, 6=JPEG"),
+    ("0th", 0x0106): ("PhotometricInterpretation", "SHORT", "2=RGB, 6=YCbCr"),
+    ("0th", 0x0112): ("Orientation", "SHORT", "1,3,6,8 (rotation)"),
+    ("0th", 0x0115): ("SamplesPerPixel", "SHORT", "Typically 3"),
+    ("0th", 0x011A): ("XResolution", "RATIONAL", "e.g. 72/1"),
+    ("0th", 0x011B): ("YResolution", "RATIONAL", "e.g. 72/1"),
+    ("0th", 0x0128): ("ResolutionUnit", "SHORT", "2=Inch, 3=Centimeter"),
+    ("0th", 0x0131): ("Software", "ASCII", "Free text"),
+    ("0th", 0x0132): ("DateTime", "ASCII", "YYYY:MM:DD HH:MM:SS"),
+    ("0th", 0x010E): ("ImageDescription", "ASCII", "Free text"),
+    ("0th", 0x010F): ("Make", "ASCII", "Camera brand"),
+    ("0th", 0x0110): ("Model", "ASCII", "Camera model"),
+    ("0th", 0x013B): ("Artist", "ASCII", "Free text"),
+    ("0th", 0x8298): ("Copyright", "ASCII", "Copyright info"),
+    ("0th", 0x8769): ("ExifIFDPointer", "LONG", "Points to ExifIFD"),
+    ("0th", 0x8825): ("GPSInfoIFDPointer", "LONG", "Points to GPSIFD"),
+    ("0th", 0x0111): ("StripOffsets", "LONG", "Offsets to image data"),
+    ("0th", 0x0116): ("RowsPerStrip", "LONG", "Rows per strip"),
+    ("0th", 0x0117): ("StripByteCounts", "LONG", "Bytes per strip"),
+    ("0th", 0x011C): ("PlanarConfiguration", "SHORT", "1=Chunky, 2=Planar"),
+    ("0th", 0x012D): ("TransferFunction", "SHORT", "Color transfer curve"),
+    ("0th", 0x013E): ("WhitePoint", "RATIONAL[2]", "White point chromaticity"),
+    ("0th", 0x013F): ("PrimaryChromaticities", "RATIONAL[6]", "Primary chromaticities"),
+    ("0th", 0x0211): ("YCbCrCoefficients", "RATIONAL[3]", "YCbCr coefficients"),
+    ("0th", 0x0212): ("YCbCrSubSampling", "SHORT[2]", "e.g. 2,2"),
+    ("0th", 0x0213): ("YCbCrPositioning", "SHORT", "1=Centered, 2=Co-sited"),
+    ("0th", 0x0214): ("ReferenceBlackWhite", "RATIONAL[6]", "Reference black/white"),
+    ("0th", 0x0120): ("ImageDepth", "SHORT", "Bits per component"),
+    ("0th", 0x0153): ("SampleFormat", "SHORT", "1=Unsigned, 2=Signed, 3=Float"),
+    ("0th", 0x0156): ("TransferRange", "SHORT[6]", "Transfer range"),
+
+    ("Exif", 0x9000): ("ExifVersion", "UNDEFINED", "e.g. 0230"),
+    ("Exif", 0xA000): ("FlashpixVersion", "UNDEFINED", "e.g. 0100"),
+    ("Exif", 0xA001): ("ColorSpace", "SHORT", "1=sRGB, 65535=Uncalibrated"),
+    ("Exif", 0xA002): ("PixelXDimension", "LONG", "Width in pixels"),
+    ("Exif", 0xA003): ("PixelYDimension", "LONG", "Height in pixels"),
+    ("Exif", 0x9101): ("ComponentsConfiguration", "UNDEFINED", "Layout of components"),
+    ("Exif", 0x9102): ("CompressedBitsPerPixel", "RATIONAL", "Compression ratio"),
+    ("Exif", 0x9201): ("ShutterSpeedValue", "SRATIONAL", "APEX units"),
+    ("Exif", 0x9202): ("ApertureValue", "RATIONAL", "APEX units"),
+    ("Exif", 0x9203): ("BrightnessValue", "SRATIONAL", "APEX units"),
+    ("Exif", 0x9204): ("ExposureBiasValue", "SRATIONAL", "Exposure compensation"),
+    ("Exif", 0x9205): ("MaxApertureValue", "RATIONAL", "Max aperture APEX"),
+    ("Exif", 0x9206): ("SubjectDistance", "RATIONAL", "Distance in meters"),
+    ("Exif", 0x9207): ("MeteringMode", "SHORT", "0-255, 1=Avg, 2=Center, 3=Spot..."),
+    ("Exif", 0x9208): ("LightSource", "SHORT", "0=Unknown, 1=Daylight..."),
+    ("Exif", 0x9209): ("Flash", "SHORT", "Bitmask"),
+    ("Exif", 0x920A): ("FocalLength", "RATIONAL", "e.g. 50mm"),
+    ("Exif", 0x927C): ("MakerNote", "UNDEFINED", "Proprietary"),
+    ("Exif", 0x9286): ("UserComment", "UNDEFINED", "Free text"),
+    ("Exif", 0x9290): ("SubSecTime", "ASCII", "Sub-seconds"),
+    ("Exif", 0x9291): ("SubSecTimeOriginal", "ASCII", "Sub-seconds original"),
+    ("Exif", 0x9292): ("SubSecTimeDigitized", "ASCII", "Sub-seconds digitized"),
+    ("Exif", 0xA004): ("RelatedSoundFile", "ASCII", "Related audio file"),
+    ("Exif", 0xA005): ("InteroperabilityIFDPointer", "LONG", "Points to IFD"),
+    ("Exif", 0xA20E): ("FocalPlaneXResolution", "RATIONAL", "dpi"),
+    ("Exif", 0xA20F): ("FocalPlaneYResolution", "RATIONAL", "dpi"),
+    ("Exif", 0xA210): ("FocalPlaneResolutionUnit", "SHORT", "2=Inch, 3=cm"),
+    ("Exif", 0xA215): ("ExposureIndex", "RATIONAL", "-"),
+    ("Exif", 0xA217): ("SensingMethod", "SHORT", "1=Not defined, 2=One-chip"),
+    ("Exif", 0xA300): ("FileSource", "UNDEFINED", "3=Digital Camera"),
+    ("Exif", 0xA301): ("SceneType", "UNDEFINED", "1=Direct capture"),
+    ("Exif", 0xA302): ("CFAPattern", "UNDEFINED", "Color Filter Array"),
+    ("Exif", 0xA401): ("CustomRendered", "SHORT", "0=Normal, 1=Custom"),
+    ("Exif", 0xA402): ("ExposureMode", "SHORT", "0=Auto, 1=Manual"),
+    ("Exif", 0xA403): ("WhiteBalance", "SHORT", "0=Auto, 1=Manual"),
+    ("Exif", 0xA404): ("DigitalZoomRatio", "RATIONAL", "-"),
+    ("Exif", 0xA405): ("FocalLengthIn35mmFilm", "SHORT", "mm"),
+    ("Exif", 0xA406): ("SceneCaptureType", "SHORT", "0=Standard, 1=Landscape"),
+    ("Exif", 0xA407): ("GainControl", "SHORT", "0=None, 1=Low gain up..."),
+    ("Exif", 0xA408): ("Contrast", "SHORT", "0=Normal, 1=Soft"),
+    ("Exif", 0xA409): ("Saturation", "SHORT", "0=Normal, 1=Low"),
+    ("Exif", 0xA40A): ("Sharpness", "SHORT", "0=Normal, 1=Soft"),
+    ("Exif", 0xA40C): ("SubjectDistanceRange", "SHORT", "0=Unknown, 1=Macro"),
+    ("Exif", 0x828D): ("CFARepeatPatternDim", "SHORT[2]", "CFA repeat pattern size"),
+    ("Exif", 0x828E): ("CFAPattern (Alt)", "UNDEFINED", "Color Filter Array"),
+
+    ("Interop", 0x0001): ("InteroperabilityIndex", "ASCII", '"R98"'),
+    ("Interop", 0x0002): ("InteroperabilityVersion", "UNDEFINED", "Version"),
+
+    ("GPS", 0x0000): ("GPSVersionID", "BYTE", "e.g. 2.2.0.0"),
+    ("GPS", 0x0001): ("GPSLatitudeRef", "ASCII", "N or S"),
+    ("GPS", 0x0002): ("GPSLatitude", "RATIONAL[3]", "DMS format"),
+    ("GPS", 0x0003): ("GPSLongitudeRef", "ASCII", "E or W"),
+    ("GPS", 0x0004): ("GPSLongitude", "RATIONAL[3]", "DMS format"),
+    ("GPS", 0x0005): ("GPSAltitudeRef", "BYTE", "0=Above, 1=Below"),
+    ("GPS", 0x0006): ("GPSAltitude", "RATIONAL", "Meters"),
+    ("GPS", 0x0007): ("GPSTimeStamp", "RATIONAL[3]", "UTC time"),
+    ("GPS", 0x0008): ("GPSSatellites", "ASCII", "Satellite data"),
+    ("GPS", 0x0009): ("GPSStatus", "ASCII", "A=Active, V=Void"),
+    ("GPS", 0x000A): ("GPSMeasureMode", "ASCII", "2=2D, 3=3D"),
+    ("GPS", 0x000B): ("GPSDOP", "RATIONAL", "Precision"),
+    ("GPS", 0x000C): ("GPSSpeedRef", "ASCII", "K/M/N"),
+    ("GPS", 0x000D): ("GPSSpeed", "RATIONAL", "Speed"),
+    ("GPS", 0x000E): ("GPSTrackRef", "ASCII", "T/M"),
+    ("GPS", 0x000F): ("GPSTrack", "RATIONAL", "Track angle"),
+    ("GPS", 0x0010): ("GPSImgDirectionRef", "ASCII", "T/M"),
+    ("GPS", 0x0011): ("GPSImgDirection", "RATIONAL", "Direction"),
+    ("GPS", 0x0012): ("GPSMapDatum", "ASCII", "Datum (e.g. WGS-84)"),
+    ("GPS", 0x0013): ("GPSDestLatitudeRef", "ASCII", "N/S"),
+    ("GPS", 0x0014): ("GPSDestLatitude", "RATIONAL[3]", "-"),
+    ("GPS", 0x0015): ("GPSDestLongitudeRef", "ASCII", "E/W"),
+    ("GPS", 0x0016): ("GPSDestLongitude", "RATIONAL[3]", "-"),
+    ("GPS", 0x0017): ("GPSDestBearingRef", "ASCII", "T/M"),
+    ("GPS", 0x0018): ("GPSDestBearing", "RATIONAL", "-"),
+    ("GPS", 0x0019): ("GPSDestDistanceRef", "ASCII", "K/M/N"),
+    ("GPS", 0x001A): ("GPSDestDistance", "RATIONAL", "-"),
+    ("GPS", 0x001B): ("GPSProcessingMethod", "UNDEFINED", "Free text"),
+    ("GPS", 0x001C): ("GPSAreaInformation", "UNDEFINED", "Free text"),
+    ("GPS", 0x001D): ("GPSDateStamp", "ASCII", "YYYY:MM:DD"),
+    ("GPS", 0x001E): ("GPSDifferential", "SHORT", "0=None, 1=Corrected"),
+
+    ("1st", 0x0201): ("JPEGInterchangeFormat", "LONG", "Thumbnail offset"),
+    ("1st", 0x0202): ("JPEGInterchangeFormatLength", "LONG", "Thumbnail size"),
+}
+
 
 class Scorpion:
     def __init__(self):
         self.args = None
 
     def detect_magic(self, content: bytes) -> str | None:
-            for filetype, signatures in MAGIC_HEADERS.items():
-                if content.startswith(signatures):
-                    return filetype
-            return None
+        for filetype, signatures in MAGIC_HEADERS.items():
+            if content.startswith(signatures):
+                return filetype
+        return None
 
     def extract_magic(self, content: bytes, offset: int) -> int:
-            print(content[0:offset].hex())
+        print(content[0:offset].hex())
 
-            file_type = self.detect_magic(content)
-            print(f"Detected magic type: {file_type or 'unknown'}")
+        file_type = self.detect_magic(content)
+        print(f"Detected magic type: {file_type or 'unknown'}")
 
-            exif_pos = content.find(exifheader)
-            if exif_pos >= 2:
-                raw_len = struct.unpack(">H", content[exif_pos - 2 : exif_pos])[0]
-                exif_payload_len = raw_len - 2
-                print(f"APP1 length field: {raw_len} | EXIF segment payload length: {exif_payload_len} bytes")
-            elif offset == 0:
-                print("Raw TIFF header (no JPEG APP1 length field)")
-            else:
-                print("EXIF length field not found in provided slice")
+        exif_payload_len = max(0, len(content) - offset)
+        exif_pos = content.find(exifheader)
+        if exif_pos >= 2:
+            raw_len = struct.unpack(">H", content[exif_pos - 2 : exif_pos])[0]
+            exif_payload_len = max(0, raw_len - 2)
+            print(
+                f"APP1 length field: {raw_len} | "
+                f"EXIF segment payload length: {exif_payload_len} bytes"
+            )
+        elif offset == 0:
+            print("Raw TIFF header (no JPEG APP1 length field)")
+        else:
+            print("EXIF length field not found in provided slice")
 
-            return exif_payload_len
+        return exif_payload_len
 
-    def parse(self)->bool:
+    def parse(self) -> bool:
         parser = argparse.ArgumentParser(
             prog="./scorpion",
             description="EXIF metadata extractor",
-            usage="./scorpion FILE1 [FILE2 ...]"
+            usage="./scorpion FILE1 [FILE2 ...]",
         )
         parser.add_argument("images", nargs="+", help="list of images to analyze")
         self.args = parser.parse_args()
         return True
 
     def jumptoexif(self, content: bytes) -> int:
-        if content[:4] in (TIFF_HEADERS):
+        if content[:4] in TIFF_HEADERS:
             return 0
         exif_marker = content.find(exifheader)
         if exif_marker != -1:
             tiff_offset = exif_marker + 6
-            if content[tiff_offset : tiff_offset + 4] in (TIFF_HEADERS):
+            if content[tiff_offset : tiff_offset + 4] in TIFF_HEADERS:
                 return tiff_offset
         return -1
+
+    def _decode_raw_value(
+        self,
+        tiff_block: bytes,
+        endian: str,
+        field_type: int,
+        count: int,
+        value_or_offset_bytes: bytes,
+    ) -> Any:
+        type_info = TIFF_TYPES.get(field_type)
+        if not type_info:
+            return value_or_offset_bytes.hex()
+
+        type_name, unit_size, fmt_char = type_info
+        total_bytes = count * unit_size
+
+        if total_bytes <= 4:
+            raw = value_or_offset_bytes[:total_bytes]
+        else:
+            val_offset = struct.unpack(f"{endian}I", value_or_offset_bytes)[0]
+            if val_offset + total_bytes > len(tiff_block):
+                return f"<out-of-bounds offset={val_offset} len={total_bytes}>"
+            raw = tiff_block[val_offset : val_offset + total_bytes]
+
+        if type_name == "ASCII":
+            return raw.rstrip(b"\x00").decode("latin-1", errors="replace")
+
+        if type_name in ("RATIONAL", "SRATIONAL"):
+            pairs: list[tuple[int, int]] = []
+            for i in range(count):
+                num, den = struct.unpack_from(f"{endian}{fmt_char * 2}", raw, i * 8)
+                pairs.append((num, den))
+            return pairs[0] if count == 1 else pairs
+
+        if fmt_char:
+            vals = struct.unpack(f"{endian}{fmt_char * count}", raw)
+            return vals[0] if count == 1 else list(vals)
+
+        return raw.hex()
+
+    def _format_human_value(self, ifd_name: str, tag_id: int, val: Any) -> str:
+        if isinstance(val, tuple) and len(val) == 2 and all(isinstance(x, int) for x in val):
+            num, den = val
+            approx = f" ({num / den:.4g})" if den != 0 else " (div/0)"
+            suffix = " mm" if (ifd_name, tag_id) == ("Exif", 0x920A) else ""
+            suffix = " m" if (ifd_name, tag_id) == ("GPS", 0x0006) else suffix
+            return f"{num}/{den}{approx}{suffix}"
+
+        if isinstance(val, list) and val and all(
+            isinstance(item, tuple) and len(item) == 2 for item in val
+        ):
+            parts = [f"{n}/{d} ({n / d:.4g})" if d != 0 else f"{n}/0" for n, d in val]
+            return "[" + ", ".join(parts) + "]"
+
+        if (ifd_name, tag_id) == ("Exif", 0x9000) and isinstance(val, list):
+            return bytes(val).decode("latin-1", errors="replace")
+
+        if (ifd_name, tag_id) == ("GPS", 0x0000) and isinstance(val, list):
+            return ".".join(str(b) for b in val)
+
+        if (ifd_name, tag_id) == ("Exif", 0x9286) and isinstance(val, list):
+            raw_bytes = bytes(val)
+            if len(raw_bytes) > 8:
+                prefix = raw_bytes[:8].rstrip(b"\x00")
+                body = raw_bytes[8:]
+                if prefix == b"UNICODE":
+                    return body.decode("utf-16-be", errors="replace").rstrip("\x00")
+                return body.decode("latin-1", errors="replace").rstrip("\x00")
+
+        return str(val)
+
+    def _parse_ifd(
+        self,
+        tiff_block: bytes,
+        endian: str,
+        ifd_offset: int,
+        ifd_name: str,
+        visited: set[tuple[str, int]],
+    ) -> tuple[list[dict[str, Any]], int]:
+        entries: list[dict[str, Any]] = []
+        if ifd_offset <= 0 or ifd_offset + 2 > len(tiff_block):
+            return entries, 0
+        if (ifd_name, ifd_offset) in visited:
+            return entries, 0
+        visited.add((ifd_name, ifd_offset))
+
+        num_entries = struct.unpack_from(f"{endian}H", tiff_block, ifd_offset)[0]
+        table_start = ifd_offset + 2
+        table_end = table_start + num_entries * 12
+        if table_end + 4 > len(tiff_block):
+            return entries, 0
+
+        for idx in range(num_entries):
+            entry_pos = table_start + idx * 12
+            tag_id, field_type, count, val_bytes = struct.unpack_from(
+                f"{endian}HHI4s", tiff_block, entry_pos
+            )
+            tag_name, expected_type, hint = TAG_TABLE.get(
+                (ifd_name, tag_id),
+                (f"UnknownTag_0x{tag_id:04X}", f"TYPE_{field_type}", ""),
+            )
+            decoded = self._decode_raw_value(
+                tiff_block, endian, field_type, count, val_bytes
+            )
+            formatted = self._format_human_value(ifd_name, tag_id, decoded)
+            entries.append(
+                {
+                    "ifd": ifd_name,
+                    "tag_id": f"0x{tag_id:04X}",
+                    "tag_id_int": tag_id,
+                    "name": tag_name,
+                    "expected_type": expected_type,
+                    "count": count,
+                    "raw": decoded,
+                    "value": formatted,
+                    "hint": hint,
+                }
+            )
+
+        next_ifd_offset = struct.unpack_from(f"{endian}I", tiff_block, table_end)[0]
+        return entries, next_ifd_offset
+
+    def extractall(self, tiff_block: bytes) -> list[dict[str, Any]]:
+        if len(tiff_block) < 8 or tiff_block[:2] not in (b"II", b"MM"):
+            return []
+
+        endian = "<" if tiff_block[:2] == b"II" else ">"
+        ifd0_offset = struct.unpack_from(f"{endian}I", tiff_block, 4)[0]
+
+        all_records: list[dict[str, Any]] = []
+        visited: set[tuple[str, int]] = set()
+
+        ifd0_entries, ifd1_offset = self._parse_ifd(
+            tiff_block, endian, ifd0_offset, "0th", visited
+        )
+        all_records.extend(ifd0_entries)
+
+        for item in ifd0_entries:
+            if item["tag_id_int"] == 0x8769 and isinstance(item["raw"], int):
+                exif_entries, _ = self._parse_ifd(
+                    tiff_block, endian, item["raw"], "Exif", visited
+                )
+                all_records.extend(exif_entries)
+                for ex_item in exif_entries:
+                    if ex_item["tag_id_int"] == 0xA005 and isinstance(ex_item["raw"], int):
+                        interop_entries, _ = self._parse_ifd(
+                            tiff_block, endian, ex_item["raw"], "Interop", visited
+                        )
+                        all_records.extend(interop_entries)
+
+            elif item["tag_id_int"] == 0x8825 and isinstance(item["raw"], int):
+                gps_entries, _ = self._parse_ifd(
+                    tiff_block, endian, item["raw"], "GPS", visited
+                )
+                all_records.extend(gps_entries)
+
+        if ifd1_offset:
+            ifd1_entries, _ = self._parse_ifd(
+                tiff_block, endian, ifd1_offset, "1st", visited
+            )
+            all_records.extend(ifd1_entries)
+
+        return all_records
+
     def showdata(self, content: bytes, offset: int, exifpayloadlen: int):
         print("\n\n#### EXIF BLOCK ####\n\n")
-        exifcontent:bytes = content[offset:offset + exifpayloadlen]
+        exifcontent: bytes = content[offset : offset + exifpayloadlen]
         print(exifcontent.hex())
 
-    def loadimage(self, path: str)->bytes | None:
-        if (os.access(path, os.R_OK)):
+        tiff_slice = content[offset:]
+        records = self.extractall(tiff_slice)
+
+        print("\n\n#### PARSED EXIF / TIFF TAGS ####\n\n")
+        if not records:
+            print("No IFD entries could be parsed.")
+            return
+
+        for rec in records:
+            extra = f"  [{rec['hint']}]" if rec["hint"] else ""
+            print(
+                f"[{rec['ifd']:6s}] {rec['tag_id']} {rec['name']:<26} "
+                f"({rec['expected_type']}, n={rec['count']}): {rec['value']}{extra}"
+            )
+
+    def loadimage(self, path: str) -> bytes | None:
+        if os.access(path, os.R_OK):
             print(f"processing {path}")
             try:
-                with open(path,"rb") as f:
+                with open(path, "rb") as f:
                     content = f.read()
                     offset = self.jumptoexif(content)
                     if offset == -1:
@@ -113,14 +412,12 @@ class Scorpion:
                     print(f"exif found at offset [{offset}]")
                     exifpayloadlen = self.extract_magic(content[0:offset], offset)
                     self.showdata(content, offset, exifpayloadlen)
-                    if offset == -1:
-                        return None
-
+                    return content
             except Exception as e:
                 print(f"cannot open {path}: {e}")
                 return None
         else:
-            print("cannot process this file [{path}] do not exist")
+            print(f"cannot process this file [{path}] do not exist")
             return None
 
     def run(self):
@@ -128,15 +425,18 @@ class Scorpion:
         images: list[str] = self.args.images
         for image in images:
             self.loadimage(image)
-        return 
-    
+        return
+
+
 success_exit = 0
 
-def main()->int:
+
+def main() -> int:
     s = Scorpion()
     s.parse()
     s.run()
-    return success_exit    
+    return success_exit
+
 
 if __name__ == "__main__":
     c = main()
