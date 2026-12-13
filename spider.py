@@ -10,7 +10,6 @@ import subprocess
 import os
 from pathlib import Path
 from html.parser import HTMLParser
-import signal
 from urllib.parse import urljoin, urlparse
 
 StatusCode = NewType("StatusCode", int)
@@ -160,7 +159,7 @@ class Spider:
     def run(self):
         target_extensions = [".jpg", ".jpeg", ".png", ".gif", ".bmp"]
 
-        self.crawl([self.args.url], target_extensions, 1)
+        self.crawl([self.args.url], target_extensions, 10)
         return 
 
 def main()->StatusCode:
