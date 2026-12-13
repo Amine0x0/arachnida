@@ -1,1 +1,1 @@
-A singular Project of the cybersecurity piscine.
+A singular Exercice of the cybersecurity piscine.
