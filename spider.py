@@ -70,7 +70,7 @@ class Spider:
 
         parser = argparse.ArgumentParser(
             prog='spider',
-            description='image extractor from url',
+            description='web crawler content extractor',
             usage="%(prog)s [options]"
         )
         if (len(sys.argv) == 1):
