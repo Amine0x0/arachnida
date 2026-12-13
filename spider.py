@@ -55,6 +55,7 @@ class Spider:
     def __init__(self):
         self.args = None
         self.hostproc = None
+        self.visited: set[str] = set()
 
     def logme(self, msg: str, level: int = logging.WARNING):
             match level:
@@ -84,15 +85,15 @@ class Spider:
 
         self.args = parser.parse_args()
 
-    def ping_website(self)-> str | None:
+    def ping_website(self, url: str)-> str | None:
             localargs = self.args
             self.logme("pinging the url...")
             try:
-                resp = requests.get(self.args.url, timeout=10)
+                resp = requests.get(url, timeout=10)
                 if len(resp.text) > 0:
                     return resp.text
             except requests.exceptions.RequestException:
-                self.logme("cannot connect to target url: {}".format(self.args.url), logging.ERROR)
+                self.logme("cannot connect to target url: {}".format(url), logging.ERROR)
             except AttributeError:
                 self.logme("attribute error.", logging.ERROR)
             return None
@@ -116,31 +117,51 @@ class Spider:
             self.logme("peeker hosted at localhost:6767")
 
         return proc
-    
+
+    def pingprettify(self, url: str)->str:
+        rawHTML = self.ping_website(url)
+        if rawHTML is None:
+            self.logme("the requested url returned nothing")
+            return None
+        soup = BeautifulSoup(rawHTML, "html.parser")
+        return soup.prettify()
+
+    def crawl(self, urls: list[str], extensions: list[str], iterations: int)->None:
+        if not urls:
+            return
+        if iterations <= 0:
+            return
+
+        next_links: list[str] = []
+        for url in urls:
+            if url in self.visited:
+                continue
+            self.visited.add(url)
+
+            pretty_html = self.pingprettify(url)
+            if not pretty_html:
+                continue
+
+            htmlparser = myHtmlParser(url, extensions)
+            htmlparser.feed(pretty_html)
+            htmlparser.close()
+
+            print("direct images:")
+            for imageurl in htmlparser.images:
+                print(imageurl)
+
+            print("direct urls:")
+            for linkurl in htmlparser.links:
+                if linkurl not in self.visited:
+                    print(linkurl)
+                    next_links.append(linkurl)
+        return self.crawl(next_links, extensions, iterations - 1)
+            
     def run(self):
         target_extensions = [".jpg", ".jpeg", ".png", ".gif", ".bmp"]
-        rawHTML= self.ping_website()
-        if (rawHTML == None):
-            self.logme("the requested url returned nothing")
-            return
-        soup = BeautifulSoup(rawHTML, 'html.parser')
-        prettyHtml = soup.prettify()
-        # if self.exportHTML(prettyHtml, "output.html"):
-        #    self.hostproc = self.hostlocalHTML()
-        # self.logme(f"killing process: {self.hostproc.pid}")
-        htmlparser = myHtmlParser(self.args.url, target_extensions)
-        htmlparser.feed(prettyHtml)
-        print("direct images:")
-        for imageurl in htmlparser.images:
-            print(imageurl)
 
-        print("images in URL:")
-        for imageurl in htmlparser.links:
-            print(imageurl)
-
-        # os.kill(self.hostproc.pid, signal.SIGKILL) 
+        self.crawl([self.args.url], target_extensions, 1)
         return 
-
 
 def main()->StatusCode:
     ctx = Spider()
@@ -148,8 +169,6 @@ def main()->StatusCode:
         ctx.parse_arguments()
         ctx.run()
         return exitcode_def
-    except:
-        ctx.logme("something went wrong", logging.ERROR)
     finally:
         print("bye bye :v")
 
