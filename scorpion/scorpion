@@ -18,7 +18,7 @@ class Scorpion:
 
     def parse(self)->bool:
         parser = argparse.ArgumentParser(
-            prog=__name__,
+            prog="./scorpion",
             description="EXIF metadata extractor",
             usage="./scorpion FILE1 [FILE2 ...]"
         )
